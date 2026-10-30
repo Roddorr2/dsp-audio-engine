@@ -1,0 +1,38 @@
+# Go build outputs
+/bin/
+/dist/
+/build/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# Coverage, profiling, and fuzz artifacts
+/coverage.out
+/coverage.html
+/profile/
+/testdata/fuzz/
+
+# Go workspace files
+go.work
+go.work.sum
+
+# Editor and IDE files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.project
+.classpath
+.settings/
+
+# Operating system files
+.DS_Store
+.AppleDouble
+._*
+Thumbs.db
+Desktop.ini

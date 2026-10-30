@@ -1,0 +1,12 @@
+# Especificación de Requerimientos No Funcionales (RNF)
+
+| ID | Dimensión | Criterio de Aceptación / Restricción Técnica |
+| :--- | :--- | :--- |
+| **RNF-01** | Rendimiento Temporal | El pipeline de análisis (WAV Decode + STFT + Pitch Detection) debe procesar audio a una velocidad mínima de **5x tiempo real** (un archivo de 60 segundos debe procesarse en $\le 12$ segundos) sobre x86_64 y ARM64 en un único hilo de CPU. |
+| **RNF-02** | Eficiencia de Memoria | El procesamiento por ventanas mediante STFT debe reutilizar buffers preasignados (`sync.Pool` o buffers estáticos reciclados), garantizando que las asignaciones en el heap durante el ciclo de análisis sean $O(1)$ respecto a la duración total del audio. |
+| **RNF-03** | Arquitectura y Acoplamiento | El paquete central `internal/domain` y el paquete `internal/dsp` deben ser **libres de dependencias externas** (exclusivamente Go standard library: `math`, `math/cmplx`, `errors`). No deben importar paquetes de infraestructura, CLI, codecs ni serialización (JSON/YAML). |
+| **RNF-04** | Portabilidad y Compilación | El motor debe compilar con `CGO_ENABLED=0` como un binario único totalmente estático y reproducible, compatible de forma nativa con Linux (`amd64`/`arm64`), macOS (`darwin/arm64`) y Windows (`windows/amd64`). |
+| **RNF-05** | Precisión Matemática | En señales sinusoidales sintéticas sin ruido con $f \in [100\text{ Hz}, 2000\text{ Hz}]$, el estimador de tono con interpolación parabólica no debe exceder un error sistemático de $\pm 5$ cents con respecto a la frecuencia teórica. |
+| **RNF-06** | Robustez y Tolerancia a Fallos | Ninguna entrada de archivo WAV (archivos truncados, cabeceras corruptas, valores NaN/Inf o patrones de ataque súbito) debe provocar un `panic` en el runtime. El sistema debe responder invariablemente con un error centinela tipado. |
+| **RNF-07** | Testabilidad y Cobertura | La cobertura de código en las capas `domain`, `dsp` y `decoder` debe ser **$\ge 85\%$**, incluyendo pruebas de regresión analítica con señales sintetizadas y pruebas de fuzzing continuo (`go test -fuzz`) para el decodificador de cabeceras WAV. |
+| **RNF-08** | Mantenibilidad | El código debe apegarse a las directrices oficiales de *Effective Go*, pasar la suite de validación `golangci-lint` con nivel de advertencia cero y documentar la complejidad algorítmica ($O$) en cada función del subsistema matemático. |

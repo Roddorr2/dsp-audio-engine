@@ -1,0 +1,184 @@
+package main
+
+import (
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Roddorr2/audio-dsp-engine.git/internal/decoder"
+	"github.com/Roddorr2/audio-dsp-engine.git/internal/domain"
+	"github.com/Roddorr2/audio-dsp-engine.git/internal/service"
+)
+
+//go:embed static/index.html static/style.css static/app.js
+var staticFiles embed.FS
+
+const (
+	maxUploadBytes = 32 << 20
+	waveformPoints = 1800
+)
+
+type server struct {
+	analyzer *service.AudioService
+}
+
+type analysisResponse struct {
+	FileName   string             `json:"fileName"`
+	SampleRate int                `json:"sampleRate"`
+	Duration   float64            `json:"duration"`
+	Channels   int                `json:"channels"`
+	Waveform   []waveformPoint    `json:"waveform"`
+	Events     []domain.NoteEvent `json:"events"`
+}
+
+type waveformPoint struct {
+	Min float32 `json:"min"`
+	Max float32 `json:"max"`
+}
+
+type errorResponse struct {
+	Error string `json:"error"`
+}
+
+func main() {
+	mux := http.NewServeMux()
+	app := &server{analyzer: service.NewAudioService()}
+	mux.HandleFunc("/", app.handleIndex)
+	mux.HandleFunc("/api/analyze", app.handleAnalyze)
+	mux.Handle("/static/", http.FileServer(http.FS(staticFiles)))
+
+	httpServer := &http.Server{
+		Addr:              "127.0.0.1:8080",
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       2 * time.Minute,
+		WriteTimeout:      2 * time.Minute,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+	}
+	fmt.Println("Audio DSP Studio: http://localhost:8080")
+	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		fmt.Printf("server error: %v\n", err)
+	}
+}
+
+func (s *server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	indexHTML, err := staticFiles.ReadFile("static/index.html")
+	if err != nil {
+		http.Error(w, "No se pudo cargar la interfaz.", http.StatusInternalServerError)
+		return
+	}
+	_, _ = w.Write(indexHTML)
+}
+
+func (s *server) handleAnalyze(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeAPIError(w, http.StatusMethodNotAllowed, "Usa el formulario de carga para analizar un WAV.")
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
+	if err := r.ParseMultipartForm(8 << 20); err != nil {
+		var maxBytesError *http.MaxBytesError
+		if errors.As(err, &maxBytesError) {
+			writeAPIError(w, http.StatusRequestEntityTooLarge, "El archivo supera el límite de 32 MB.")
+			return
+		}
+		writeAPIError(w, http.StatusBadRequest, "No se pudo leer la carga. Selecciona un archivo WAV válido.")
+		return
+	}
+	if r.MultipartForm != nil {
+		defer func() {
+			_ = r.MultipartForm.RemoveAll()
+		}()
+	}
+
+	file, header, err := r.FormFile("audio")
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, "Selecciona un archivo WAV para continuar.")
+		return
+	}
+	defer file.Close()
+
+	if !strings.EqualFold(filepath.Ext(header.Filename), ".wav") {
+		writeAPIError(w, http.StatusUnsupportedMediaType, "El formato no es compatible. Elige un archivo .wav.")
+		return
+	}
+	buffer, err := decoder.DecodeWAV(file)
+	if err != nil {
+		writeAPIError(w, http.StatusUnprocessableEntity, "No se pudo analizar el archivo. Comprueba que sea WAV PCM de 16 bits.")
+		return
+	}
+	if len(buffer.Samples) == 0 {
+		writeAPIError(w, http.StatusUnprocessableEntity, "El archivo WAV no contiene audio para analizar.")
+		return
+	}
+
+	config := service.DefaultAnalysisConfig()
+	if err := config.Validate(); err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "La configuración del analizador no es válida.")
+		return
+	}
+	events, err := s.analyzer.AnalyzeStream(buffer, config)
+	if err != nil {
+		writeAPIError(w, http.StatusUnprocessableEntity, "No se pudo completar el análisis de este audio.")
+		return
+	}
+
+	response := analysisResponse{
+		FileName:   filepath.Base(header.Filename),
+		SampleRate: buffer.SampleRate,
+		Duration:   buffer.Duration(),
+		Channels:   buffer.Channels,
+		Waveform:   makeWaveform(buffer.Samples, waveformPoints),
+		Events:     events,
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if err := json.NewEncoder(w).Encode(response); err != nil {
+		return
+	}
+}
+
+func makeWaveform(samples []float32, maxPoints int) []waveformPoint {
+	if len(samples) == 0 || maxPoints <= 0 {
+		return []waveformPoint{}
+	}
+	pointCount := min(len(samples), maxPoints)
+	points := make([]waveformPoint, pointCount)
+	for point := range points {
+		start := point * len(samples) / pointCount
+		end := (point + 1) * len(samples) / pointCount
+		minimum, maximum := samples[start], samples[start]
+		for _, sample := range samples[start+1 : end] {
+			minimum = min(minimum, sample)
+			maximum = max(maximum, sample)
+		}
+		points[point] = waveformPoint{Min: minimum, Max: maximum}
+	}
+	return points
+}
+
+func writeAPIError(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(errorResponse{Error: message})
+}

@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#121316">
+  <title>Audio DSP / Monitor</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main class="app">
+    <header class="topbar">
+      <div class="identity">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none"><path d="M2.5 12h3l2.2-6 4.1 12 3.1-9 2.1 3h4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="square" stroke-linejoin="miter"/></svg>
+        </div>
+        <div><div class="brand-name">DSP / MONITOR</div><div class="brand-version">AUDIO ENGINE · 0.1.0-α</div></div>
+      </div>
+      <div class="status-strip" aria-label="Estado de sesión">
+        <div class="status-cell file-cell"><div class="status-label">File</div><div class="status-value" id="fileName">—</div></div>
+        <div class="status-cell"><div class="status-label">Sample rate</div><div class="status-value" id="sampleRate">—</div></div>
+        <div class="status-cell"><div class="status-label">Duration</div><div class="status-value" id="durationDisplay">—</div></div>
+        <div class="status-cell"><div class="status-label">Channels</div><div class="status-value" id="channelCount">—</div></div>
+        <div class="status-cell"><div class="status-label">Engine</div><div class="status-value engine-value" id="engineState"><i class="engine-dot"></i><span>READY</span></div></div>
+      </div>
+    </header>
+
+    <section class="toolbar" aria-label="Transporte y telemetría">
+      <div class="transport">
+        <button class="play-button" id="playButton" type="button" disabled aria-label="Reproducir">
+          <span class="play-icon" id="playIcon">▶</span><span id="playLabel">PLAY</span>
+        </button>
+        <output class="time-readout" id="timeReadout" aria-label="Posición actual">00:00.000</output>
+        <button class="choose-button" id="chooseButton" type="button" aria-label="Cargar archivo WAV"><span class="load-icon" aria-hidden="true">↑</span>LOAD WAV</button>
+        <input id="fileInput" type="file" accept=".wav,audio/wav,audio/x-wav">
+      </div>
+      <aside class="meter" aria-label="Telemetría de tono">
+        <div class="meter-note-wrap">
+          <div class="meter-label">Pitch / note</div>
+          <div class="meter-note empty" id="activeNote">[ — ]</div>
+        </div>
+        <div class="meter-detail">
+          <div class="meter-readings"><strong id="activeFrequency">— Hz</strong><span id="activeMIDI">#—</span></div>
+          <div class="confidence-label"><span>CONFIDENCE</span><span id="confidenceValue">—</span></div>
+          <div class="led-meter" id="confidenceMeter" aria-label="Confianza de detección"></div>
+        </div>
+      </aside>
+    </section>
+
+    <div class="message" id="message" role="status" aria-live="polite"></div>
+
+    <section class="editor" id="editor" aria-label="Editor de señal y notas">
+      <div class="time-header">
+        <div class="time-corner">TIME</div>
+        <div class="ruler-area"><canvas id="timeRuler" aria-label="Regla temporal y control de posición"></canvas></div>
+      </div>
+      <div class="track-row">
+        <div class="track-name">WAVE<small>AMPLITUDE</small></div>
+        <div class="track-area" id="waveArea">
+          <canvas class="track-canvas" id="waveform" aria-label="Forma de onda"></canvas>
+          <div class="track-empty">LOAD AUDIO TO DISPLAY SIGNAL</div>
+        </div>
+      </div>
+      <div class="track-row">
+        <div class="track-name">NOTES<small>MIDI PITCH</small></div>
+        <div class="track-area" id="rollArea">
+          <canvas class="track-canvas" id="pianoRoll" aria-label="Piano roll de notas detectadas"></canvas>
+          <div class="track-empty">DETECTED NOTES WILL APPEAR HERE</div>
+        </div>
+      </div>
+      <div class="playhead" id="playhead" aria-hidden="true"></div>
+      <footer class="editor-foot">
+        <span><strong>FFT / HPS</strong> · ventana Hann · análisis monofónico</span>
+        <span id="noteCount">0 NOTES</span>
+      </footer>
+    </section>
+  </main>
+  <audio id="audioPlayer" preload="metadata" hidden></audio>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
