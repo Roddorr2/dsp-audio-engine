@@ -194,6 +194,55 @@
 
 ---
 
+## EPIC 4: Interfaz Web de Monitoreo y Experimentación (`cmd/dsp-web`)
+
+### US-12: Monitor Web de Forma de Onda y Piano Roll (RF-15)
+* **Como:** Músico o investigador que evalúa grabaciones locales  
+* **Quiero:** Cargar un archivo WAV PCM de 16 bits en una interfaz web local y reproducirlo junto a su forma de onda y piano roll  
+* **Para:** Inspeccionar visualmente las notas detectadas, su frecuencia, MIDI y confianza en tiempo real sin guardar archivos en disco  
+
+#### Criterios de Aceptación (Gherkin)
+* **Escenario 1: Carga y análisis exitoso en memoria**
+  * **Dado** un archivo WAV PCM de 16 bits válido menor al límite configurado (32 MB),
+  * **Cuando** se sube mediante `POST /api/analyze`,
+  * **Entonces** el servidor responde `200 OK` con `Cache-Control: no-store`, metadatos, puntos de forma de onda y `NoteEvent`s sin persistir el archivo en disco.
+* **Escenario 2: Rechazo de formato o tamaño inválido**
+  * **Dado** un archivo que no es `.wav`, está corrupto o excede 32 MB,
+  * **Cuando** se envía a `POST /api/analyze`,
+  * **Entonces** el servidor responde con código HTTP `415`, `422` o `413` y un JSON de error claro en la interfaz.
+
+---
+
+### US-13: Generador de Señales Sintéticas y Configuración en UI (RF-16, RF-18)
+* **Como:** Ingeniero de DSP que prueba el motor en el navegador  
+* **Quiero:** Sintetizar señales de referencia (seno, serie armónica, *chirp* o tono con ruido SNR) y elegir los parámetros de análisis (`method`, `window`, `window_size`, `hop_size`, filtro temporal) desde la interfaz web  
+* **Para:** Verificar y escuchar el comportamiento del detector inmediatamente sin depender de archivos WAV externos  
+
+#### Criterios de Aceptación (Gherkin)
+* **Escenario 1: Síntesis y visualización inmediata**
+  * **Dado** una solicitud válida a `POST /api/generate` (ej. seno o serie armónica de 440 Hz),
+  * **Cuando** el servidor sintetiza la señal con `internal/generator` y la analiza con `service.AudioService`,
+  * **Entonces** retorna audio WAV reproducible en memoria junto con la forma de onda y los `NoteEvent`s detectados para renderizarlos en el monitor.
+* **Escenario 2: Configuración inválida en UI**
+  * **Dado** parámetros de análisis inconsistentes (ej. `min_freq >= max_freq` o ventana no potencia de dos),
+  * **Cuando** se envían al endpoint HTTP,
+  * **Entonces** la validación de `AnalysisConfig` rechaza la petición con `400 Bad Request` o `422 Unprocessable Entity` y un mensaje descriptivo.
+
+---
+
+### US-14: Panel Interactivo de Benchmarking en UI (RF-17)
+* **Como:** Evaluador de algoritmos de estimación de tono  
+* **Quiero:** Ejecutar las suites de evaluación deterministas (`internal/benchmark`) desde un panel de la interfaz web  
+* **Para:** Comparar visualmente HPS vs. Peak ($\text{MAE}_{\text{Hz}}$, desviación media/P95/máxima en cents y tasa de acierto a 10 dB SNR) sobre los mismos datasets  
+
+#### Criterios de Aceptación (Gherkin)
+* **Escenario 1: Comparación reproducible desde navegador**
+  * **Dado** la selección de una suite de referencia (50 tonos puros, armónicos fuertes o robustez a 10 dB SNR) con semilla fija,
+  * **Cuando** se invoca `POST /api/benchmark`,
+  * **Entonces** el servidor devuelve el reporte estructurado de `internal/benchmark` y la interfaz presenta métricas comparativas de ambos detectores y el entorno de ejecución.
+
+---
+
 ## Definition of Done (DoD)
 
 1. **Arquitectura:** Código desacoplado; capa de dominio sin dependencias externas al estándar de Go.
