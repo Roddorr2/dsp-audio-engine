@@ -46,6 +46,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	harmonics := flags.Int("harmonics", config.Harmonics, "number of HPS harmonics")
 	minMagnitude := flags.Float64("min-magnitude", config.MinMagnitude, "minimum spectral magnitude")
 	minConfidence := flags.Float64("min-confidence", config.MinConfidence, "minimum normalized pitch confidence")
+	minNoteFrames := flags.Int("min-note-frames", config.MinNoteFrames, "minimum consecutive valid frames to confirm a note")
+	maxGapFrames := flags.Int("max-gap-frames", config.MaxGapFrames, "maximum transient glitch frames bridged inside a note")
 	if err := flags.Parse(args[1:]); err != nil {
 		return 2
 	}
@@ -67,6 +69,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	config.Harmonics = *harmonics
 	config.MinMagnitude = *minMagnitude
 	config.MinConfidence = *minConfidence
+	config.MinNoteFrames = *minNoteFrames
+	config.MaxGapFrames = *maxGapFrames
 	if err := config.Validate(); err != nil {
 		fmt.Fprintf(stderr, "invalid analysis configuration: %v\n", err)
 		return 2
