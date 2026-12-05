@@ -1,3 +1,4 @@
+// Package domain defines the core audio, pitch, and musical event models.
 package domain
 
 import (
@@ -5,6 +6,7 @@ import (
 	"strconv"
 )
 
+// NoteEvent represents a contiguous musical note segment extracted from audio.
 type NoteEvent struct {
 	StartTime  float64 `json:"start_time"`
 	Duration   float64 `json:"duration"`
@@ -15,6 +17,20 @@ type NoteEvent struct {
 	Confidence float64 `json:"confidence"`
 }
 
+var midiNoteNames = func() [128]string {
+	notes := [12]string{"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"}
+	var table [128]string
+	for midiKey := 0; midiKey < 128; midiKey++ {
+		table[midiKey] = notes[midiKey%12] + strconv.Itoa((midiKey/12)-1)
+	}
+	return table
+}()
+
+// FreqTomMIDINote maps a valid fundamental frequency (>= 20 Hz) to its standard
+// equal-tempered note name (A4 = 440 Hz) and MIDI note number in [0, 127].
+// Returns ("N/A", 0) for out-of-range or non-finite frequencies.
+//
+// Complexity: O(1) time and O(1) space (zero heap allocations).
 func FreqTomMIDINote(freq float64) (string, int) {
 	if freq < 20.0 || math.IsNaN(freq) || math.IsInf(freq, 0) {
 		return "N/A", 0
@@ -26,9 +42,5 @@ func FreqTomMIDINote(freq float64) (string, int) {
 		return "N/A", 0
 	}
 
-	notes := []string{"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"}
-	noteName := notes[(midiKey%12+12)%12]
-	octave := (midiKey / 12) - 1
-
-	return noteName + strconv.Itoa(octave), midiKey
+	return midiNoteNames[midiKey], midiKey
 }
