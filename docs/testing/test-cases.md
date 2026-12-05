@@ -1,8 +1,7 @@
 # Plan de pruebas del motor DSP
 
-Este catálogo cubre el backlog vigente completo: RF-01–RF-14, RNF-01–RNF-08 y
-US-01–US-11. No está limitado al primer hito CLI. La interfaz web SSR no figura
-como requisito aprobado y, por tanto, no se incluye aquí.
+Este catálogo cubre el backlog vigente completo: RF-01–RF-18, RNF-01–RNF-08 y
+US-01–US-14, incluyendo el adaptador web local (`cmd/dsp-web`).
 
 La inclusión de un caso define un criterio de aceptación; no implica que su
 automatización ya esté implementada. Los umbrales se deben probar con datos
@@ -139,6 +138,19 @@ código.
 | CLI-06 | Escribir resultado con `--output` a ruta válida, existente y no escribible. | Archivo contiene JSON válido; errores de creación/escritura/cierre se reportan y retornan código no cero. |
 | CLI-07 | Analizar archivo vacío o más corto que una ventana. | JSON válido con eventos vacíos o error definido por contrato; salida no ambigua y sin panic. |
 
+## EPIC 4: Interfaz Web de Monitoreo y Experimentación (`cmd/dsp-web`)
+
+### US-12–US-14 / RF-15–RF-18: Adaptador Web UI
+
+| ID | Escenario | Resultado esperado |
+|---|---|---|
+| WEB-01 | Solicitar `GET /` y activos estáticos `/static/style.css` y `/static/app.js`. | Responde `200 OK` con el HTML/CSS/JS embebidos y cabeceras `Content-Type` correctas. |
+| WEB-02 | Subir un WAV PCM de 16 bits válido a `POST /api/analyze`. | Responde `200 OK`, `Cache-Control: no-store`, forma de onda reducida, metadatos y `NoteEvent`s correctos sin guardar el archivo en disco. |
+| WEB-03 | Enviar método HTTP no permitido, extensión distinta de `.wav`, WAV corrupto o carga > 32 MB. | Responde con `405`, `415`, `422` o `413` y JSON de error estructurado sin panic. |
+| WEB-04 | Solicitar síntesis de seno, serie armónica, chirp o señal con ruido SNR vía `POST /api/generate`. | Genera la señal vía `internal/generator`, la analiza y devuelve audio WAV reproducible, forma de onda y eventos consistentes; rechaza parámetros inválidos con error HTTP controlado. |
+| WEB-05 | Enviar parámetros `AnalysisConfig` personalizados (método, ventana, rango frecuencial, filtro temporal) a `POST /api/analyze` o `POST /api/generate`. | Se aplican en el análisis y los valores inválidos son rechazados mediante `AnalysisConfig.Validate()`. |
+| WEB-06 | Ejecutar evaluación determinista (50 tonos, HPS vs. Peak armónico o 10 dB SNR) vía `POST /api/benchmark`. | Devuelve reporte JSON reproducible de `internal/benchmark` con `mae_hz`, `mean_abs_cents`, `p95_abs_cents`, `hit_rate` y metadatos de plataforma. |
+
 ## Verificaciones transversales de RNF y Definition of Done
 
 | ID | Requisito | Procedimiento y criterio de aceptación |
@@ -171,5 +183,6 @@ código.
 | RF-12 | GEN-01–GEN-05, BENCH-01–BENCH-03 |
 | RF-13 | BENCH-01–BENCH-05 |
 | RF-14 | CLI-01–CLI-07 |
-| US-01–US-11 | WAV, GEN, WIN, FFT, HPS, PITCH, CFG, STFT, NOTE, BENCH y CLI |
+| RF-15–RF-18 | WEB-01–WEB-06 |
+| US-01–US-14 | WAV, GEN, WIN, FFT, HPS, PITCH, CFG, STFT, NOTE, BENCH, CLI y WEB |
 | RNF-01–RNF-08 | NFR-01–NFR-08 |

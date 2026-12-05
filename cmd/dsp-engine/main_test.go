@@ -83,6 +83,108 @@ func TestAnalysisOutputIncludesEventFields(t *testing.T) {
 	}
 }
 
+// CLI-03, CLI-04, CLI-05, CLI-06, CLI-07
+func TestAnalyzeCommandErrorHandlingAndFlags(t *testing.T) {
+	tempDir := t.TempDir()
+	corruptPath := filepath.Join(tempDir, "corrupt.wav")
+	if err := os.WriteFile(corruptPath, []byte("not-a-valid-wav"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	validPath := filepath.Join(tempDir, "tone.wav")
+	if err := os.WriteFile(validPath, testWAV(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	errorCases := []struct {
+		name     string
+		args     []string
+		wantCode int
+	}{
+		{"no subcommand", nil, 2},
+		{"missing input flag", []string{"analyze"}, 2},
+		{"unsupported format", []string{"analyze", "--input", validPath, "--format", "csv"}, 2},
+		{"invalid method", []string{"analyze", "--input", validPath, "--method", "autocorr"}, 2},
+		{"unknown flag", []string{"analyze", "--input", validPath, "--bogus", "1"}, 2},
+		{"invalid window size", []string{"analyze", "--input", validPath, "--window-size", "1000"}, 2},
+		{"corrupt WAV", []string{"analyze", "--input", corruptPath}, 1},
+		{"unwritable output path", []string{"analyze", "--input", validPath, "--output", tempDir, "--window-size", "1024", "--hop-size", "256"}, 1},
+	}
+	for _, tc := range errorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run(tc.args, &stdout, &stderr)
+			if code != tc.wantCode {
+				t.Fatalf("run(%v) code = %d, want %d (stderr=%q)", tc.args, code, tc.wantCode, stderr.String())
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("expected empty stdout on error, got %q", stdout.String())
+			}
+			if stderr.Len() == 0 {
+				t.Fatal("expected error message on stderr")
+			}
+		})
+	}
+
+	// CLI-04: Custom flags propagate into reported configuration.
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"analyze", "--input", validPath, "--method", "hps", "--window", "hamming",
+		"--window-size", "2048", "--hop-size", "1024",
+		"--min-freq", "80", "--max-freq", "1500",
+		"--min-note-frames", "2", "--max-gap-frames", "1",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("custom flags run() = %d, stderr=%s", code, stderr.String())
+	}
+	var out analysisOutput
+	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if out.Configuration.WindowSize != 2048 || out.Configuration.HopSize != 1024 ||
+		out.Configuration.MinFreq != 80 || out.Configuration.MaxFreq != 1500 ||
+		out.Configuration.MinNoteFrames != 2 || out.Configuration.MaxGapFrames != 1 {
+		t.Fatalf("configuration flags not applied: %+v", out.Configuration)
+	}
+
+	// CLI-07: Audio shorter than one window emits valid JSON with empty events array.
+	shortPath := filepath.Join(tempDir, "short.wav")
+	if err := os.WriteFile(shortPath, testShortWAV(64), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{"analyze", "--input", shortPath, "--window-size", "1024", "--hop-size", "256"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("short WAV run() = %d, stderr=%s", code, stderr.String())
+	}
+	var shortOut analysisOutput
+	if err := json.Unmarshal(stdout.Bytes(), &shortOut); err != nil {
+		t.Fatalf("invalid short WAV JSON: %v", err)
+	}
+	if shortOut.Events == nil || len(shortOut.Events) != 0 {
+		t.Fatalf("expected empty non-nil events slice, got %+v", shortOut.Events)
+	}
+}
+
+func testShortWAV(sampleCount int) []byte {
+	const sampleRate = 8192
+	samples := make([]byte, 44+sampleCount*2)
+	copy(samples[0:4], "RIFF")
+	putUint32(samples[4:8], uint32(len(samples)-8))
+	copy(samples[8:12], "WAVE")
+	copy(samples[12:16], "fmt ")
+	putUint32(samples[16:20], 16)
+	putUint16(samples[20:22], 1)
+	putUint16(samples[22:24], 1)
+	putUint32(samples[24:28], sampleRate)
+	putUint32(samples[28:32], sampleRate*2)
+	putUint16(samples[32:34], 2)
+	putUint16(samples[34:36], 16)
+	copy(samples[36:40], "data")
+	putUint32(samples[40:44], uint32(sampleCount*2))
+	return samples
+}
+
 func testWAV() []byte {
 	const sampleRate = 8192
 	samples := make([]byte, 44+sampleRate*2)

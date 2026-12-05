@@ -4,18 +4,69 @@ import (
 	"errors"
 	"math"
 	"math/cmplx"
+	"sync"
 
 	"github.com/Roddorr2/audio-dsp-engine.git/internal/domain"
 )
 
 var (
+	// ErrInvalidPitchConfig indicates inconsistent or out-of-range pitch detector settings.
 	ErrInvalidPitchConfig = errors.New("invalid pitch detector configuration")
-	ErrInvalidPitchFrame  = errors.New("pitch detector requires a power-of-two frame of at least four samples")
-	ErrInvalidPitchInput  = errors.New("pitch detector input contains a non-finite sample")
+	// ErrInvalidPitchFrame indicates a frame that is shorter than four samples or not a power of two.
+	ErrInvalidPitchFrame = errors.New("pitch detector requires a power-of-two frame of at least four samples")
+	// ErrInvalidPitchInput indicates a NaN or infinite sample value in the input frame.
+	ErrInvalidPitchInput = errors.New("pitch detector input contains a non-finite sample")
 )
 
 const defaultSilenceThreshold = 1e-6
 
+// pitchWorkspace holds reusable per-frame scratch buffers managed via sync.Pool
+// so repeated STFT pitch estimations perform O(1) steady-state heap allocations (RNF-02).
+type pitchWorkspace struct {
+	spectrum   []complex128
+	magnitudes []float64
+	scores     []float64
+	marked     []bool
+}
+
+var workspacePool = sync.Pool{
+	New: func() any {
+		return &pitchWorkspace{}
+	},
+}
+
+func acquireWorkspace(n int) *pitchWorkspace {
+	ws := workspacePool.Get().(*pitchWorkspace)
+	halfN := n / 2
+	if cap(ws.spectrum) < n {
+		ws.spectrum = make([]complex128, n)
+	} else {
+		ws.spectrum = ws.spectrum[:n]
+	}
+	if cap(ws.magnitudes) < halfN {
+		ws.magnitudes = make([]float64, halfN)
+	} else {
+		ws.magnitudes = ws.magnitudes[:halfN]
+	}
+	if cap(ws.scores) < halfN {
+		ws.scores = make([]float64, halfN)
+	} else {
+		ws.scores = ws.scores[:halfN]
+	}
+	if cap(ws.marked) < halfN {
+		ws.marked = make([]bool, halfN)
+	} else {
+		ws.marked = ws.marked[:halfN]
+	}
+	return ws
+}
+
+func releaseWorkspace(ws *pitchWorkspace) {
+	workspacePool.Put(ws)
+}
+
+// HPSDetector estimates fundamental frequency using the Harmonic Product
+// Spectrum (HPS) with parabolic log-score refinement (RF-07 / US-05).
 type HPSDetector struct {
 	Window           WindowType
 	MinFreq          float64
@@ -25,6 +76,8 @@ type HPSDetector struct {
 	SilenceThreshold float64
 }
 
+// PeakDetector estimates fundamental frequency via spectral peak picking with
+// log-magnitude parabolic inter-bin interpolation (RF-07 / US-06).
 type PeakDetector struct {
 	Window           WindowType
 	MinFreq          float64
@@ -38,25 +91,26 @@ var (
 	_ domain.PitchDetector = PeakDetector{}
 )
 
+// Detect estimates the fundamental frequency of a normalized audio frame using HPS.
+//
+// Complexity: O(N log N) time and O(1) steady-state heap allocations via sync.Pool,
+// where N = len(samples).
 func (d HPSDetector) Detect(samples []float32, sampleRate int) (domain.PitchEstimate, error) {
 	if d.Harmonics < 2 {
 		return domain.PitchEstimate{}, ErrInvalidPitchConfig
 	}
-	return d.detect(samples, sampleRate, d.Harmonics)
+	return detectPitch(samples, sampleRate, d.Window, d.MinFreq, d.MaxFreq,
+		d.MinConfidence, d.SilenceThreshold, d.Harmonics)
 }
 
+// Detect estimates the fundamental frequency of a normalized audio frame using
+// peak detection with parabolic interpolation.
+//
+// Complexity: O(N log N) time and O(1) steady-state heap allocations via sync.Pool,
+// where N = len(samples).
 func (d PeakDetector) Detect(samples []float32, sampleRate int) (domain.PitchEstimate, error) {
-	return d.detect(samples, sampleRate, 1)
-}
-
-func (d HPSDetector) detect(samples []float32, sampleRate, harmonics int) (domain.PitchEstimate, error) {
 	return detectPitch(samples, sampleRate, d.Window, d.MinFreq, d.MaxFreq,
-		d.MinConfidence, d.SilenceThreshold, harmonics)
-}
-
-func (d PeakDetector) detect(samples []float32, sampleRate, harmonics int) (domain.PitchEstimate, error) {
-	return detectPitch(samples, sampleRate, d.Window, d.MinFreq, d.MaxFreq,
-		d.MinConfidence, d.SilenceThreshold, harmonics)
+		d.MinConfidence, d.SilenceThreshold, 1)
 }
 
 func detectPitch(samples []float32, sampleRate int, window WindowType, minFreq, maxFreq, minConfidence, silenceThreshold float64, harmonics int) (domain.PitchEstimate, error) {
@@ -66,7 +120,8 @@ func detectPitch(samples []float32, sampleRate int, window WindowType, minFreq, 
 		!finite(silenceThreshold) || silenceThreshold < 0 {
 		return domain.PitchEstimate{}, ErrInvalidPitchConfig
 	}
-	if len(samples) < 4 || len(samples)&(len(samples)-1) != 0 {
+	n := len(samples)
+	if n < 4 || n&(n-1) != 0 {
 		return domain.PitchEstimate{}, ErrInvalidPitchFrame
 	}
 
@@ -78,7 +133,7 @@ func detectPitch(samples []float32, sampleRate int, window WindowType, minFreq, 
 		}
 		sumSquares += value * value
 	}
-	rms := math.Sqrt(sumSquares / float64(len(samples)))
+	rms := math.Sqrt(sumSquares / float64(n))
 	if silenceThreshold == 0 {
 		silenceThreshold = defaultSilenceThreshold
 	}
@@ -86,25 +141,32 @@ func detectPitch(samples []float32, sampleRate int, window WindowType, minFreq, 
 		return domain.PitchEstimate{Status: domain.StatusSilence}, nil
 	}
 
-	spectrum, err := ApplyWindow(samples, window)
-	if err != nil {
+	ws := acquireWorkspace(n)
+	defer releaseWorkspace(ws)
+
+	if err := ApplyWindowInto(ws.spectrum, samples, window); err != nil {
 		return domain.PitchEstimate{}, err
 	}
-	if err := FFT(spectrum); err != nil {
+	if err := FFT(ws.spectrum); err != nil {
 		return domain.PitchEstimate{}, err
+	}
+
+	maxMagnitude, totalMagnitude := computeMagnitudes(ws.spectrum, ws.magnitudes)
+	if maxMagnitude <= 1e-12 || totalMagnitude <= 0 {
+		return domain.PitchEstimate{Status: domain.StatusUnvoiced}, nil
 	}
 
 	var frequency, magnitude float64
 	if harmonics > 1 {
-		frequency, magnitude = DetectPitchHPSInRange(spectrum, sampleRate, harmonics, minFreq, maxFreq)
+		frequency, magnitude = detectPitchHPSFromMagnitudes(ws.magnitudes, maxMagnitude, ws.scores, n, sampleRate, harmonics, minFreq, maxFreq)
 	} else {
-		frequency, magnitude = DetectPitchPeak(spectrum, sampleRate, minFreq, maxFreq)
+		frequency, magnitude = detectPitchPeakFromMagnitudes(ws.magnitudes, n, sampleRate, minFreq, maxFreq)
 	}
 	if frequency <= 0 || magnitude <= 0 {
 		return domain.PitchEstimate{Status: domain.StatusUnvoiced}, nil
 	}
 
-	confidence := spectralConfidence(spectrum, sampleRate, frequency, harmonics)
+	confidence := spectralConfidenceFromMagnitudes(ws.magnitudes, totalMagnitude, ws.marked, n, sampleRate, frequency, harmonics)
 	status := domain.StatusValid
 	if confidence < minConfidence {
 		status = domain.StatusUnvoiced
@@ -117,30 +179,71 @@ func detectPitch(samples []float32, sampleRate int, window WindowType, minFreq, 
 	}, nil
 }
 
+// DetectPitchHPS estimates the fundamental frequency (Hz) and associated spectral
+// magnitude from a precomputed FFT spectrum using HPS across [60 Hz, Nyquist).
+//
+// Complexity: O(N) time and O(N) space where N = len(spectrum).
 func DetectPitchHPS(spectrum []complex128, sampleRate int, harmonics int) (float64, float64) {
 	return DetectPitchHPSInRange(spectrum, sampleRate, harmonics, 60, float64(sampleRate)/2)
 }
 
+// DetectPitchHPSInRange estimates the fundamental frequency (Hz) and associated
+// spectral magnitude from a precomputed FFT spectrum using log-domain HPS
+// constrained to [minFreq, maxFreq] Hz.
+//
+// Complexity: O(N) time and O(N) space where N = len(spectrum).
 func DetectPitchHPSInRange(spectrum []complex128, sampleRate, harmonics int, minFreq, maxFreq float64) (float64, float64) {
 	n := len(spectrum)
-	if n < 4 || sampleRate <= 0 || harmonics < 2 || minFreq <= 0 || maxFreq <= minFreq {
+	if n < 4 || sampleRate <= 0 || harmonics < 2 || !finite(minFreq) || !finite(maxFreq) || minFreq <= 0 || maxFreq <= minFreq {
 		return 0, 0
 	}
+	ws := acquireWorkspace(n)
+	defer releaseWorkspace(ws)
 
-	halfN := n / 2
-	hpsLen := halfN / harmonics
-	if hpsLen < 3 {
+	maxMagnitude, _ := computeMagnitudes(spectrum, ws.magnitudes)
+	if maxMagnitude <= 1e-12 {
 		return 0, 0
 	}
-	magnitudes := make([]float64, halfN)
-	maxMagnitude := 0.0
+	return detectPitchHPSFromMagnitudes(ws.magnitudes, maxMagnitude, ws.scores, n, sampleRate, harmonics, minFreq, maxFreq)
+}
+
+// DetectPitchPeak estimates the fundamental frequency (Hz) and peak spectral
+// magnitude from a precomputed FFT spectrum within [minFreq, maxFreq] Hz using
+// log-magnitude parabolic inter-bin interpolation (RF-07 / US-06).
+//
+// Complexity: O(N) time and O(1) steady-state heap allocations via sync.Pool,
+// where N = len(spectrum).
+func DetectPitchPeak(spectrum []complex128, sampleRate int, minFreq, maxFreq float64) (float64, float64) {
+	n := len(spectrum)
+	if n < 4 || sampleRate <= 0 || !finite(minFreq) || !finite(maxFreq) || minFreq <= 0 || maxFreq <= minFreq {
+		return 0, 0
+	}
+	ws := acquireWorkspace(n)
+	defer releaseWorkspace(ws)
+
+	maxMagnitude, _ := computeMagnitudes(spectrum, ws.magnitudes)
+	if maxMagnitude <= 1e-12 {
+		return 0, 0
+	}
+	return detectPitchPeakFromMagnitudes(ws.magnitudes, n, sampleRate, minFreq, maxFreq)
+}
+
+func computeMagnitudes(spectrum []complex128, magnitudes []float64) (maxMagnitude, totalMagnitude float64) {
 	for i := range magnitudes {
-		magnitudes[i] = cmplx.Abs(spectrum[i])
-		if magnitudes[i] > maxMagnitude {
-			maxMagnitude = magnitudes[i]
+		mag := cmplx.Abs(spectrum[i])
+		magnitudes[i] = mag
+		totalMagnitude += mag
+		if mag > maxMagnitude {
+			maxMagnitude = mag
 		}
 	}
-	if maxMagnitude <= 1e-12 {
+	return maxMagnitude, totalMagnitude
+}
+
+func detectPitchHPSFromMagnitudes(magnitudes []float64, maxMagnitude float64, scores []float64, n, sampleRate, harmonics int, minFreq, maxFreq float64) (float64, float64) {
+	halfN := len(magnitudes)
+	hpsLen := halfN / harmonics
+	if hpsLen < 3 {
 		return 0, 0
 	}
 
@@ -151,15 +254,15 @@ func DetectPitchHPSInRange(spectrum []complex128, sampleRate, harmonics int, min
 		return 0, 0
 	}
 
+	floorMag := maxMagnitude * 1e-12
 	bestBin := -1
 	bestScore := math.Inf(-1)
-	scores := make([]float64, hpsLen)
 	for bin := minBin - 1; bin <= maxBin+1; bin++ {
 		score := 0.0
 		for harmonic := 1; harmonic <= harmonics; harmonic++ {
 			magnitude := magnitudes[bin*harmonic]
-			if magnitude < maxMagnitude*1e-12 {
-				magnitude = maxMagnitude * 1e-12
+			if magnitude < floorMag {
+				magnitude = floorMag
 			}
 			score += math.Log(magnitude)
 		}
@@ -174,37 +277,40 @@ func DetectPitchHPSInRange(spectrum []complex128, sampleRate, harmonics int, min
 	}
 
 	harmonicSupport := 0
+	peakHarmonicMag := magnitudes[bestBin]
 	for harmonic := 1; harmonic <= harmonics; harmonic++ {
-		if magnitudes[bestBin*harmonic] >= maxMagnitude*0.01 {
+		hMag := magnitudes[bestBin*harmonic]
+		if hMag >= maxMagnitude*0.01 {
 			harmonicSupport++
+		}
+		if hMag > peakHarmonicMag {
+			peakHarmonicMag = hMag
 		}
 	}
 	if harmonicSupport < 2 {
-		return DetectPitchPeak(spectrum, sampleRate, minFreq, maxFreq)
+		return detectPitchPeakFromMagnitudes(magnitudes, n, sampleRate, minFreq, maxFreq)
 	}
 
 	delta := parabolicOffset(scores[bestBin-1], scores[bestBin], scores[bestBin+1])
 	frequency := (float64(bestBin) + delta) * binResolution
-	return frequency, magnitudes[bestBin]
+	reportedMag := magnitudes[bestBin]
+	if reportedMag < maxMagnitude*0.01 {
+		// Missing-fundamental fallback (HPS-05): report supporting harmonic energy
+		// so valid missing-fundamental detections are not rejected as silence.
+		reportedMag = peakHarmonicMag
+	}
+	return frequency, reportedMag
 }
 
-func DetectPitchPeak(spectrum []complex128, sampleRate int, minFreq, maxFreq float64) (float64, float64) {
-	n := len(spectrum)
-	if n < 3 || sampleRate <= 0 || minFreq <= 0 || maxFreq <= minFreq {
-		return 0, 0
-	}
-
+func detectPitchPeakFromMagnitudes(magnitudes []float64, n, sampleRate int, minFreq, maxFreq float64) (float64, float64) {
+	halfN := len(magnitudes)
 	binResolution := float64(sampleRate) / float64(n)
 	minBin := max(1, int(math.Ceil(minFreq/binResolution)))
-	maxBin := min(n/2-2, int(math.Floor(maxFreq/binResolution)))
+	maxBin := min(halfN-2, int(math.Floor(maxFreq/binResolution)))
 	if minBin > maxBin {
 		return 0, 0
 	}
 
-	magnitudes := make([]float64, n/2)
-	for i := range magnitudes {
-		magnitudes[i] = cmplx.Abs(spectrum[i])
-	}
 	peakBin := minBin
 	for bin := minBin + 1; bin <= maxBin; bin++ {
 		if magnitudes[bin] > magnitudes[peakBin] {
@@ -223,32 +329,28 @@ func DetectPitchPeak(spectrum []complex128, sampleRate int, minFreq, maxFreq flo
 	return (float64(peakBin) + delta) * binResolution, magnitude
 }
 
+// parabolicOffset computes the fractional bin displacement delta in [-0.5, 0.5]
+// of a quadratic fitted through (k-1, left), (k, center), and (k+1, right).
+// Returns 0 when the points do not form a concave-down local maximum (PITCH-03).
+//
+// Complexity: O(1) time and space.
 func parabolicOffset(left, center, right float64) float64 {
 	denominator := left - 2*center + right
-	if math.Abs(denominator) < 1e-12 {
+	if denominator >= -1e-12 {
 		return 0
 	}
 	offset := 0.5 * (left - right) / denominator
 	return max(-0.5, min(0.5, offset))
 }
 
-func spectralConfidence(spectrum []complex128, sampleRate int, frequency float64, harmonics int) float64 {
-	halfN := len(spectrum) / 2
-	if halfN == 0 || harmonics < 1 {
+func spectralConfidenceFromMagnitudes(magnitudes []float64, total float64, marked []bool, n, sampleRate int, frequency float64, harmonics int) float64 {
+	halfN := len(magnitudes)
+	if halfN == 0 || harmonics < 1 || total <= 0 {
 		return 0
 	}
-	magnitudes := make([]float64, halfN)
-	total := 0.0
-	for bin := range magnitudes {
-		magnitudes[bin] = cmplx.Abs(spectrum[bin])
-		total += magnitudes[bin]
-	}
-	if total <= 0 {
-		return 0
-	}
+	clear(marked)
 
-	marked := make([]bool, halfN)
-	fundamentalBin := int(math.Round(frequency * float64(len(spectrum)) / float64(sampleRate)))
+	fundamentalBin := int(math.Round(frequency * float64(n) / float64(sampleRate)))
 	if fundamentalBin < 1 {
 		fundamentalBin = 1
 	}
@@ -257,7 +359,7 @@ func spectralConfidence(spectrum []complex128, sampleRate int, frequency float64
 		maxHarmonics = 1
 	}
 	for harmonic := 1; harmonic <= maxHarmonics; harmonic++ {
-		bin := int(math.Round(frequency * float64(len(spectrum)) * float64(harmonic) / float64(sampleRate)))
+		bin := int(math.Round(frequency * float64(n) * float64(harmonic) / float64(sampleRate)))
 		for offset := -1; offset <= 1; offset++ {
 			index := bin + offset
 			if index >= 0 && index < halfN {

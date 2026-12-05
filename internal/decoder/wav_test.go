@@ -120,6 +120,52 @@ func TestDecodeWAVSkipsUnknownChunksAndPadding(t *testing.T) {
 	}
 }
 
+// WAV-03, WAV-05, WAV-09
+func TestDecodeWAVMultichannelExtendedFmtAndExtremes(t *testing.T) {
+	// WAV-03: 4-channel deterministic arithmetic average.
+	quad := wavFile(4, 44100, []int16{
+		16384, 16384, 0, 0, // average = 8192 / 32768 = 0.25
+		-32768, -32768, 32767, 32767, // average ~= -0.000015
+	})
+	buf, err := DecodeWAV(bytes.NewReader(quad))
+	if err != nil {
+		t.Fatalf("DecodeWAV(4ch) error: %v", err)
+	}
+	if buf.Channels != 1 || len(buf.Samples) != 2 {
+		t.Fatalf("4ch downmix shape = (ch=%d, len=%d), want (1, 2)", buf.Channels, len(buf.Samples))
+	}
+	if buf.Samples[0] < 0.249 || buf.Samples[0] > 0.251 {
+		t.Fatalf("4ch frame 0 = %f, want 0.25", buf.Samples[0])
+	}
+
+	// WAV-05: Extended 18-byte fmt chunk after metadata chunk.
+	extFmt := wavFormatChunk(1, 44100, 1, 16)
+	extFmt.size = 18
+	extFmt.data = append(extFmt.data, 0, 0)
+	extData := rawWAV(
+		wavChunk{id: "LIST", size: 4, data: []byte("INFO")},
+		extFmt,
+		wavChunk{id: "data", size: 6, data: []byte{0x00, 0x80, 0x00, 0x00, 0xff, 0x7f}}, // -32768, 0, 32767
+	)
+	extBuf, err := DecodeWAV(bytes.NewReader(extData))
+	if err != nil {
+		t.Fatalf("DecodeWAV(extended fmt) error: %v", err)
+	}
+	// WAV-09: Normalization extremes.
+	if len(extBuf.Samples) != 3 {
+		t.Fatalf("len(extBuf.Samples) = %d, want 3", len(extBuf.Samples))
+	}
+	if extBuf.Samples[0] != -1.0 {
+		t.Fatalf("-32768 normalized to %f, want -1.0", extBuf.Samples[0])
+	}
+	if extBuf.Samples[1] != 0.0 {
+		t.Fatalf("0 normalized to %f, want 0.0", extBuf.Samples[1])
+	}
+	if extBuf.Samples[2] <= 0.9999 || extBuf.Samples[2] > 1.0 {
+		t.Fatalf("32767 normalized to %f, want in (0.9999, 1.0]", extBuf.Samples[2])
+	}
+}
+
 func FuzzDecodeWAV(f *testing.F) {
 	f.Add(wavFile(1, 44100, []int16{0, 100, -100}))
 	f.Add([]byte("invalid"))
