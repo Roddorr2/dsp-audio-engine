@@ -20,6 +20,7 @@ var staticFiles embed.FS
 
 const (
 	maxUploadBytes = 32 << 20
+	maxJSONBytes   = 1 << 20
 	waveformPoints = 1800
 )
 
@@ -28,12 +29,14 @@ type server struct {
 }
 
 type analysisResponse struct {
-	FileName   string             `json:"fileName"`
-	SampleRate int                `json:"sampleRate"`
-	Duration   float64            `json:"duration"`
-	Channels   int                `json:"channels"`
-	Waveform   []waveformPoint    `json:"waveform"`
-	Events     []domain.NoteEvent `json:"events"`
+	FileName       string                 `json:"fileName"`
+	SampleRate     int                    `json:"sampleRate"`
+	Duration       float64                `json:"duration"`
+	Channels       int                    `json:"channels"`
+	Configuration  service.AnalysisConfig `json:"configuration"`
+	Waveform       []waveformPoint        `json:"waveform"`
+	Events         []domain.NoteEvent     `json:"events"`
+	AudioWavBase64 string                 `json:"audioWavBase64,omitempty"`
 }
 
 type waveformPoint struct {
@@ -45,16 +48,21 @@ type errorResponse struct {
 	Error string `json:"error"`
 }
 
-func main() {
+func newServerMux(app *server) *http.ServeMux {
 	mux := http.NewServeMux()
-	app := &server{analyzer: service.NewAudioService()}
 	mux.HandleFunc("/", app.handleIndex)
 	mux.HandleFunc("/api/analyze", app.handleAnalyze)
+	mux.HandleFunc("/api/generate", app.handleGenerate)
+	mux.HandleFunc("/api/benchmark", app.handleBenchmark)
 	mux.Handle("/static/", http.FileServer(http.FS(staticFiles)))
+	return mux
+}
 
+func main() {
+	app := &server{analyzer: service.NewAudioService()}
 	httpServer := &http.Server{
 		Addr:              "127.0.0.1:8080",
-		Handler:           mux,
+		Handler:           newServerMux(app),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       2 * time.Minute,
 		WriteTimeout:      2 * time.Minute,
@@ -110,6 +118,20 @@ func (s *server) handleAnalyze(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 
+	config := service.DefaultAnalysisConfig()
+	if rawCfg := strings.TrimSpace(r.FormValue("config")); rawCfg != "" {
+		var patch analysisConfigPatch
+		if err := json.Unmarshal([]byte(rawCfg), &patch); err != nil {
+			writeAPIError(w, http.StatusBadRequest, "La configuración de análisis tiene un formato JSON inválido.")
+			return
+		}
+		config = patch.apply(config)
+	}
+	if err := config.Validate(); err != nil {
+		writeAPIError(w, http.StatusBadRequest, fmt.Sprintf("Configuración inválida: %v", err))
+		return
+	}
+
 	file, header, err := r.FormFile("audio")
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "Selecciona un archivo WAV para continuar.")
@@ -131,30 +153,24 @@ func (s *server) handleAnalyze(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	config := service.DefaultAnalysisConfig()
-	if err := config.Validate(); err != nil {
-		writeAPIError(w, http.StatusInternalServerError, "La configuración del analizador no es válida.")
-		return
-	}
 	events, err := s.analyzer.AnalyzeStream(buffer, config)
 	if err != nil {
-		writeAPIError(w, http.StatusUnprocessableEntity, "No se pudo completar el análisis de este audio.")
+		writeAPIError(w, http.StatusUnprocessableEntity, fmt.Sprintf("No se pudo completar el análisis: %v", err))
 		return
+	}
+	if events == nil {
+		events = []domain.NoteEvent{}
 	}
 
-	response := analysisResponse{
-		FileName:   filepath.Base(header.Filename),
-		SampleRate: buffer.SampleRate,
-		Duration:   buffer.Duration(),
-		Channels:   buffer.Channels,
-		Waveform:   makeWaveform(buffer.Samples, waveformPoints),
-		Events:     events,
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	if err := json.NewEncoder(w).Encode(response); err != nil {
-		return
-	}
+	writeJSON(w, http.StatusOK, analysisResponse{
+		FileName:      filepath.Base(header.Filename),
+		SampleRate:    buffer.SampleRate,
+		Duration:      buffer.Duration(),
+		Channels:      buffer.Channels,
+		Configuration: config,
+		Waveform:      makeWaveform(buffer.Samples, waveformPoints),
+		Events:        events,
+	})
 }
 
 func makeWaveform(samples []float32, maxPoints int) []waveformPoint {
@@ -176,9 +192,13 @@ func makeWaveform(samples []float32, maxPoints int) []waveformPoint {
 	return points
 }
 
-func writeAPIError(w http.ResponseWriter, status int, message string) {
+func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(errorResponse{Error: message})
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeAPIError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, errorResponse{Error: message})
 }

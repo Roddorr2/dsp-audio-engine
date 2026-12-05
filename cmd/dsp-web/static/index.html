@@ -14,7 +14,7 @@
         <div class="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none"><path d="M2.5 12h3l2.2-6 4.1 12 3.1-9 2.1 3h4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="square" stroke-linejoin="miter"/></svg>
         </div>
-        <div><div class="brand-name">DSP / MONITOR</div><div class="brand-version">AUDIO ENGINE · 0.1.0-α</div></div>
+        <div><div class="brand-name">DSP / MONITOR</div><div class="brand-version">AUDIO ENGINE · 0.2.0</div></div>
       </div>
       <div class="status-strip" aria-label="Estado de sesión">
         <div class="status-cell file-cell"><div class="status-label">File</div><div class="status-value" id="fileName">—</div></div>
@@ -32,6 +32,9 @@
         </button>
         <output class="time-readout" id="timeReadout" aria-label="Posición actual">00:00.000</output>
         <button class="choose-button" id="chooseButton" type="button" aria-label="Cargar archivo WAV"><span class="load-icon" aria-hidden="true">↑</span>LOAD WAV</button>
+        <button class="rack-toggle" id="toggleSynth" type="button" aria-expanded="false" aria-controls="synthPanel">SYNTH</button>
+        <button class="rack-toggle" id="toggleConfig" type="button" aria-expanded="false" aria-controls="configPanel">CONFIG</button>
+        <button class="rack-toggle" id="toggleBench" type="button" aria-expanded="false" aria-controls="benchPanel">BENCH</button>
         <input id="fileInput" type="file" accept=".wav,audio/wav,audio/x-wav">
       </div>
       <aside class="meter" aria-label="Telemetría de tono">
@@ -47,6 +50,163 @@
       </aside>
     </section>
 
+    <section class="rack-panel" id="synthPanel" aria-label="Generador de señales de referencia" hidden>
+      <div class="rack-head">
+        <span>SIGNAL GENERATOR · RF-16</span>
+        <span class="rack-hint">SÍNTESIS DETERMINISTA EN MEMORIA (16-BIT WAV)</span>
+      </div>
+      <div class="rack-grid">
+        <label class="field">
+          <span>Signal</span>
+          <select id="synthType">
+            <option value="sine">Sine Wave</option>
+            <option value="harmonic">Harmonic Series</option>
+            <option value="chirp">Chirp Sweep</option>
+            <option value="noise">White Noise</option>
+          </select>
+        </label>
+        <label class="field" id="synthFreqWrap">
+          <span>Freq (Hz)</span>
+          <input id="synthFreq" type="number" value="440" min="20" max="10000" step="1">
+        </label>
+        <label class="field" id="synthEndFreqWrap" hidden>
+          <span>End Freq (Hz)</span>
+          <input id="synthEndFreq" type="number" value="880" min="20" max="10000" step="1">
+        </label>
+        <label class="field" id="synthChirpModeWrap" hidden>
+          <span>Sweep Mode</span>
+          <select id="synthChirpMode">
+            <option value="linear">Linear</option>
+            <option value="logarithmic">Logarithmic</option>
+          </select>
+        </label>
+        <label class="field field-wide" id="synthWeightsWrap" hidden>
+          <span>Harmonic Weights</span>
+          <input id="synthWeights" type="text" value="0.2, 1.0, 0.7, 0.4" placeholder="1.0, 0.5, 0.25">
+        </label>
+        <label class="field">
+          <span>Duration (s)</span>
+          <input id="synthDuration" type="number" value="2.0" min="0.2" max="15" step="0.1">
+        </label>
+        <label class="field">
+          <span>Noise (SNR dB)</span>
+          <div class="inline-check">
+            <input id="synthAddNoise" type="checkbox">
+            <input id="synthSNR" type="number" value="10" min="-10" max="60" step="1" disabled aria-label="SNR en dB">
+          </div>
+        </label>
+        <label class="field">
+          <span>Seed</span>
+          <input id="synthSeed" type="number" value="42" step="1">
+        </label>
+        <div class="field field-action">
+          <button class="action-button primary" id="generateButton" type="button">GENERATE &amp; ANALYZE</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="rack-panel" id="configPanel" aria-label="Configuración de análisis DSP" hidden>
+      <div class="rack-head">
+        <span>ANALYSIS CONFIG · RF-18</span>
+        <span class="rack-hint">VALIDADO POR AnalysisConfig.Validate()</span>
+      </div>
+      <div class="rack-grid">
+        <label class="field">
+          <span>Method</span>
+          <select id="cfgMethod">
+            <option value="hps" selected>HPS</option>
+            <option value="peak">Peak (Parabolic)</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Window</span>
+          <select id="cfgWindow">
+            <option value="hann" selected>Hann</option>
+            <option value="hamming">Hamming</option>
+            <option value="blackman">Blackman</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Window Size</span>
+          <select id="cfgWindowSize">
+            <option value="1024">1024</option>
+            <option value="2048">2048</option>
+            <option value="4096" selected>4096</option>
+            <option value="8192">8192</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Hop Size</span>
+          <select id="cfgHopSize">
+            <option value="256">256</option>
+            <option value="512">512</option>
+            <option value="1024">1024</option>
+            <option value="2048" selected>2048</option>
+            <option value="4096">4096</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Min Freq (Hz)</span>
+          <input id="cfgMinFreq" type="number" value="65" min="20" max="10000" step="1">
+        </label>
+        <label class="field">
+          <span>Max Freq (Hz)</span>
+          <input id="cfgMaxFreq" type="number" value="2000" min="50" max="20000" step="1">
+        </label>
+        <label class="field">
+          <span>Harmonics</span>
+          <input id="cfgHarmonics" type="number" value="4" min="2" max="8" step="1">
+        </label>
+        <label class="field">
+          <span>Min Frames</span>
+          <input id="cfgMinNoteFrames" type="number" value="2" min="1" max="16" step="1">
+        </label>
+        <label class="field">
+          <span>Max Gap</span>
+          <input id="cfgMaxGapFrames" type="number" value="1" min="0" max="8" step="1">
+        </label>
+        <div class="field field-action field-pair">
+          <button class="action-button primary" id="reanalyzeButton" type="button" disabled>RE-ANALYZE</button>
+          <button class="action-button" id="resetConfigButton" type="button">RESET</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="rack-panel" id="benchPanel" aria-label="Panel de benchmarking analítico" hidden>
+      <div class="rack-head">
+        <span>BENCHMARK SUITE · RF-17</span>
+        <span class="rack-hint" id="benchEnv">GROUND-TRUTH COMPARISON (HPS VS PEAK)</span>
+      </div>
+      <div class="rack-grid">
+        <label class="field field-wide">
+          <span>Evaluation Suite</span>
+          <select id="benchSuite">
+            <option value="pure_tones">50 Pure Tones (80–1000 Hz)</option>
+            <option value="harmonic_comparison">25 Strong-Overtone Harmonics (HPS vs Peak)</option>
+            <option value="snr_10db">30 Tones @ 10 dB SNR Noise Robustness</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Tolerance (cents)</span>
+          <input id="benchTolerance" type="number" value="10" min="1" max="100" step="1">
+        </label>
+        <label class="field" id="benchSNRWrap" hidden>
+          <span>SNR (dB)</span>
+          <input id="benchSNR" type="number" value="10" min="-10" max="60" step="1">
+        </label>
+        <label class="field">
+          <span>Seed</span>
+          <input id="benchSeed" type="number" value="42" step="1">
+        </label>
+        <div class="field field-action">
+          <button class="action-button primary" id="runBenchButton" type="button">RUN BENCHMARK</button>
+        </div>
+      </div>
+      <div class="bench-results" id="benchResults" aria-live="polite">
+        <div class="bench-empty">SELECT A SUITE AND RUN BENCHMARK TO COMPARE DETECTORS</div>
+      </div>
+    </section>
+
     <div class="message" id="message" role="status" aria-live="polite"></div>
 
     <section class="editor" id="editor" aria-label="Editor de señal y notas">
@@ -58,7 +218,7 @@
         <div class="track-name">WAVE<small>AMPLITUDE</small></div>
         <div class="track-area" id="waveArea">
           <canvas class="track-canvas" id="waveform" aria-label="Forma de onda"></canvas>
-          <div class="track-empty">LOAD AUDIO TO DISPLAY SIGNAL</div>
+          <div class="track-empty">LOAD AUDIO OR USE SYNTH TO DISPLAY SIGNAL</div>
         </div>
       </div>
       <div class="track-row">
@@ -70,7 +230,7 @@
       </div>
       <div class="playhead" id="playhead" aria-hidden="true"></div>
       <footer class="editor-foot">
-        <span><strong>FFT / HPS</strong> · ventana Hann · análisis monofónico</span>
+        <span id="configSummary"><strong>FFT / HPS</strong> · ventana Hann · N=4096 · H=2048 · análisis monofónico</span>
         <span id="noteCount">0 NOTES</span>
       </footer>
     </section>
