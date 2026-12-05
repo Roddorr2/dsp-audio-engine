@@ -51,6 +51,7 @@ type errorResponse struct {
 func newServerMux(app *server) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", app.handleIndex)
+	mux.HandleFunc("/api/defaults", app.handleDefaults)
 	mux.HandleFunc("/api/analyze", app.handleAnalyze)
 	mux.HandleFunc("/api/generate", app.handleGenerate)
 	mux.HandleFunc("/api/benchmark", app.handleBenchmark)

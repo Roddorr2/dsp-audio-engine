@@ -19,7 +19,7 @@
   const state = {
     waveform: [], events: [], duration: 0, sampleRate: 0, channels: 0,
     midiMin: 48, midiMax: 84, objectURL: "", frame: 0, scrubbing: false,
-    confidence: 0, lastFile: null, lastSynthPayload: null
+    confidence: 0, lastFile: null, lastSynthPayload: null, defaults: null
   };
   const pitchClass = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
   const plotGutter = 42;
@@ -72,17 +72,64 @@
       `<strong>FFT / ${methodLabel}</strong> · ventana ${winCap} · N=${cfg.window_size} · H=${cfg.hop_size} · min=${cfg.min_note_frames}f · gap=${cfg.max_gap_frames}f`;
   }
 
+  function populateSelect(selectEl, options) {
+    selectEl.replaceChildren();
+    for (const opt of options) {
+      const el = document.createElement("option");
+      el.value = String(opt.value);
+      el.textContent = String(opt.label);
+      selectEl.append(el);
+    }
+  }
+
+  function applyConfigValues(cfg) {
+    if (!cfg) return;
+    $("#cfgMethod").value = cfg.method;
+    $("#cfgWindow").value = cfg.window;
+    $("#cfgWindowSize").value = String(cfg.window_size);
+    $("#cfgHopSize").value = String(cfg.hop_size);
+    $("#cfgMinFreq").value = String(cfg.min_freq);
+    $("#cfgMaxFreq").value = String(cfg.max_freq);
+    $("#cfgHarmonics").value = String(cfg.harmonics);
+    $("#cfgMinNoteFrames").value = String(cfg.min_note_frames);
+    $("#cfgMaxGapFrames").value = String(cfg.max_gap_frames);
+    updateConfigSummary(cfg);
+  }
+
   function resetConfigDefaults() {
-    $("#cfgMethod").value = "hps";
-    $("#cfgWindow").value = "hann";
-    $("#cfgWindowSize").value = "4096";
-    $("#cfgHopSize").value = "2048";
-    $("#cfgMinFreq").value = "65";
-    $("#cfgMaxFreq").value = "2000";
-    $("#cfgHarmonics").value = "4";
-    $("#cfgMinNoteFrames").value = "2";
-    $("#cfgMaxGapFrames").value = "1";
-    updateConfigSummary(readAnalysisConfig());
+    if (state.defaults) applyConfigValues(state.defaults.config);
+  }
+
+  async function hydrateDefaults() {
+    try {
+      const response = await fetch("/api/defaults");
+      if (!response.ok) throw new Error("No se pudieron cargar los parámetros predeterminados.");
+      const data = await response.json();
+      state.defaults = data;
+
+      populateSelect($("#cfgMethod"), data.methods);
+      populateSelect($("#cfgWindow"), data.windows);
+      populateSelect($("#cfgWindowSize"), data.windowSizes.map((v) => ({ value: v, label: v })));
+      populateSelect($("#cfgHopSize"), data.hopSizes.map((v) => ({ value: v, label: v })));
+      applyConfigValues(data.config);
+
+      populateSelect($("#synthType"), data.synth.signalTypes);
+      populateSelect($("#synthChirpMode"), data.synth.chirpModes);
+      $("#synthFreq").value = String(data.synth.frequency);
+      $("#synthEndFreq").value = String(data.synth.endFreq);
+      $("#synthWeights").value = data.synth.weights.join(", ");
+      $("#synthDuration").value = String(data.synth.duration);
+      $("#synthDuration").max = String(data.synth.maxDuration);
+      $("#synthSNR").value = String(data.synth.snrDb);
+      $("#synthSeed").value = String(data.synth.seed);
+      syncSynthFields();
+
+      populateSelect($("#benchSuite"), data.suites.map((s) => ({ value: s.id, label: s.label })));
+      $("#benchSeed").value = String(data.synth.seed);
+      syncBenchFields();
+    } catch (error) {
+      showMessage(error.message || "Error al inicializar la configuración.");
+    }
   }
 
   function bindRackToggle(buttonSelector, panelSelector) {
@@ -124,13 +171,17 @@
   syncSynthFields();
 
   function syncBenchFields() {
-    const suite = $("#benchSuite").value;
-    $("#benchSNRWrap").hidden = suite !== "snr_10db";
-    if (suite === "pure_tones") $("#benchTolerance").value = "10";
-    else $("#benchTolerance").value = "25";
+    const suiteId = $("#benchSuite").value;
+    const suite = state.defaults?.suites?.find((s) => s.id === suiteId);
+    $("#benchSNRWrap").hidden = !suite?.usesSnr;
+    if (suite) {
+      $("#benchTolerance").value = String(suite.defaultToleranceCents);
+      if (suite.usesSnr && suite.defaultSnrDb !== undefined) {
+        $("#benchSNR").value = String(suite.defaultSnrDb);
+      }
+    }
   }
   $("#benchSuite").addEventListener("change", syncBenchFields);
-  syncBenchFields();
 
   function formatTime(seconds) {
     const totalMilliseconds = Math.max(0, Math.floor((Number(seconds) || 0) * 1000));
@@ -459,15 +510,16 @@
 
   async function generateSignal(overridePayload) {
     clearMessage();
+    const synthDefaults = state.defaults?.synth;
     const payload = overridePayload || {
       signalType: $("#synthType").value,
       frequency: Number($("#synthFreq").value),
       endFreq: Number($("#synthEndFreq").value),
       chirpMode: $("#synthChirpMode").value,
       weights: parseWeights($("#synthWeights").value),
-      sampleRate: 44100,
+      sampleRate: synthDefaults?.sampleRate,
       duration: Number($("#synthDuration").value),
-      amplitude: 0.5,
+      amplitude: synthDefaults?.amplitude,
       addNoise: $("#synthAddNoise").checked,
       snrDb: Number($("#synthSNR").value),
       seed: Number($("#synthSeed").value)
@@ -665,5 +717,6 @@
   window.addEventListener("beforeunload", () => {
     if (state.objectURL) URL.revokeObjectURL(state.objectURL);
   });
+  hydrateDefaults();
   renderStatic();
 })();

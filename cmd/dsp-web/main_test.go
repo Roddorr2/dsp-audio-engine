@@ -34,6 +34,41 @@ func TestHandleIndexServesEmbeddedApplication(t *testing.T) {
 			t.Errorf("embedded application is missing %q", expected)
 		}
 	}
+	for _, forbidden := range []string{"RF-", "AnalysisConfig.Validate"} {
+		if strings.Contains(response.Body.String(), forbidden) {
+			t.Errorf("embedded UI leaks internal metadata %q", forbidden)
+		}
+	}
+}
+
+func TestHandleDefaultsReturnsSingleSourceOfTruth(t *testing.T) {
+	app := &server{analyzer: service.NewAudioService()}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/defaults", nil)
+	rec := httptest.NewRecorder()
+	app.handleDefaults(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+
+	var got defaultsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	wantCfg := service.DefaultAnalysisConfig()
+	if got.Config != wantCfg {
+		t.Fatalf("defaults config = %+v, want %+v", got.Config, wantCfg)
+	}
+	if len(got.Methods) < 2 || len(got.Windows) < 3 || len(got.Suites) < 3 || len(got.Synth.SignalTypes) < 4 {
+		t.Fatalf("incomplete defaults metadata: %+v", got)
+	}
+
+	badReq := httptest.NewRequest(http.MethodPost, "/api/defaults", nil)
+	badRec := httptest.NewRecorder()
+	app.handleDefaults(badRec, badReq)
+	if badRec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /api/defaults status = %d, want 405", badRec.Code)
+	}
 }
 
 func TestHandleStaticServesEmbeddedStylesAndScript(t *testing.T) {

@@ -21,7 +21,10 @@ const (
 	minWebSampleRate     = 8000
 	maxWebSampleRate     = 96000
 	defaultWebSampleRate = 44100
+	defaultWebDuration   = 2.0
 	defaultWebAmplitude  = 0.5
+	defaultWebFreq       = 440.0
+	defaultWebEndFreq    = 880.0
 	defaultWebSeed       = 42
 	defaultWebTolerance  = 10.0
 	defaultWebSNR        = 10.0
@@ -30,6 +33,111 @@ const (
 	defaultBenchmarkSR   = 44100
 	defaultBenchmarkWin  = 8192
 )
+
+var (
+	defaultHarmonicWeights = []float64{0.2, 1.0, 0.7, 0.4}
+	supportedWindowSizes   = []int{1024, 2048, 4096, 8192}
+	supportedHopSizes      = []int{256, 512, 1024, 2048, 4096}
+)
+
+type optionDescriptor struct {
+	Value string `json:"value"`
+	Label string `json:"label"`
+}
+
+type suiteDescriptor struct {
+	ID                    string  `json:"id"`
+	Label                 string  `json:"label"`
+	DefaultToleranceCents float64 `json:"defaultToleranceCents"`
+	UsesSNR               bool    `json:"usesSnr"`
+	DefaultSNRDB          float64 `json:"defaultSnrDb,omitempty"`
+}
+
+type synthDefaults struct {
+	SignalTypes []optionDescriptor `json:"signalTypes"`
+	ChirpModes  []optionDescriptor `json:"chirpModes"`
+	Frequency   float64            `json:"frequency"`
+	EndFreq     float64            `json:"endFreq"`
+	Weights     []float64          `json:"weights"`
+	SampleRate  int                `json:"sampleRate"`
+	Duration    float64            `json:"duration"`
+	MaxDuration float64            `json:"maxDuration"`
+	Amplitude   float64            `json:"amplitude"`
+	SNRDB       float64            `json:"snrDb"`
+	Seed        int64              `json:"seed"`
+}
+
+type defaultsResponse struct {
+	Config      service.AnalysisConfig `json:"config"`
+	Methods     []optionDescriptor     `json:"methods"`
+	Windows     []optionDescriptor     `json:"windows"`
+	WindowSizes []int                  `json:"windowSizes"`
+	HopSizes    []int                  `json:"hopSizes"`
+	Synth       synthDefaults          `json:"synth"`
+	Suites      []suiteDescriptor      `json:"suites"`
+}
+
+func (s *server) handleDefaults(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		writeAPIError(w, http.StatusMethodNotAllowed, "Usa GET para consultar la configuración predeterminada.")
+		return
+	}
+	writeJSON(w, http.StatusOK, defaultsResponse{
+		Config: service.DefaultAnalysisConfig(),
+		Methods: []optionDescriptor{
+			{Value: string(service.MethodHPS), Label: "HPS"},
+			{Value: string(service.MethodPeak), Label: "Peak (Parabolic)"},
+		},
+		Windows: []optionDescriptor{
+			{Value: string(dsp.WindowHann), Label: "Hann"},
+			{Value: string(dsp.WindowHamming), Label: "Hamming"},
+			{Value: string(dsp.WindowBlackman), Label: "Blackman"},
+		},
+		WindowSizes: supportedWindowSizes,
+		HopSizes:    supportedHopSizes,
+		Synth: synthDefaults{
+			SignalTypes: []optionDescriptor{
+				{Value: "sine", Label: "Sine Wave"},
+				{Value: "harmonic", Label: "Harmonic Series"},
+				{Value: "chirp", Label: "Chirp Sweep"},
+				{Value: "noise", Label: "White Noise"},
+			},
+			ChirpModes: []optionDescriptor{
+				{Value: string(generator.ChirpLinear), Label: "Linear"},
+				{Value: string(generator.ChirpLogarithmic), Label: "Logarithmic"},
+			},
+			Frequency:   defaultWebFreq,
+			EndFreq:     defaultWebEndFreq,
+			Weights:     defaultHarmonicWeights,
+			SampleRate:  defaultWebSampleRate,
+			Duration:    defaultWebDuration,
+			MaxDuration: maxWebSynthDuration,
+			Amplitude:   defaultWebAmplitude,
+			SNRDB:       defaultWebSNR,
+			Seed:        defaultWebSeed,
+		},
+		Suites: []suiteDescriptor{
+			{
+				ID:                    "pure_tones",
+				Label:                 "50 Pure Tones (80–1000 Hz)",
+				DefaultToleranceCents: defaultWebTolerance,
+			},
+			{
+				ID:                    "harmonic_comparison",
+				Label:                 "25 Strong-Overtone Harmonics (HPS vs Peak)",
+				DefaultToleranceCents: defaultHarmonicTol,
+			},
+			{
+				ID:                    "snr_10db",
+				Label:                 "30 Tones @ 10 dB SNR Noise Robustness",
+				DefaultToleranceCents: defaultNoiseTol,
+				UsesSNR:               true,
+				DefaultSNRDB:          defaultWebSNR,
+			},
+		},
+	})
+}
 
 // analysisConfigPatch applies optional UI overrides onto a base AnalysisConfig (RF-18).
 type analysisConfigPatch struct {
@@ -150,7 +258,7 @@ func (s *server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Duration == 0 {
-		req.Duration = 2.0
+		req.Duration = defaultWebDuration
 	}
 	if math.IsNaN(req.Duration) || math.IsInf(req.Duration, 0) || req.Duration <= 0 || req.Duration > maxWebSynthDuration {
 		writeAPIError(w, http.StatusBadRequest, fmt.Sprintf("La duración debe estar entre 0 y %.0f segundos.", maxWebSynthDuration))
@@ -177,7 +285,7 @@ func (s *server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 	switch strings.ToLower(strings.TrimSpace(req.SignalType)) {
 	case "sine", "":
 		if req.Frequency == 0 {
-			req.Frequency = 440.0
+			req.Frequency = defaultWebFreq
 		}
 		buf, err = generator.SineWave(req.Frequency, req.SampleRate, req.Duration, req.Amplitude)
 		label = fmt.Sprintf("synth-sine-%.0fHz.wav", req.Frequency)
@@ -187,7 +295,7 @@ func (s *server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 		}
 		weights := req.Weights
 		if len(weights) == 0 {
-			weights = []float64{0.2, 1.0, 0.7, 0.4}
+			weights = defaultHarmonicWeights
 		}
 		buf, err = generator.HarmonicWave(req.Frequency, weights, req.SampleRate, req.Duration, req.Amplitude)
 		label = fmt.Sprintf("synth-harmonic-%.0fHz.wav", req.Frequency)
@@ -333,7 +441,7 @@ func (s *server) handleBenchmark(w http.ResponseWriter, r *http.Request) {
 		if req.ToleranceCents != nil {
 			tol = *req.ToleranceCents
 		}
-		cases, err := benchmark.HarmonicDataset(25, 100.0, 600.0, []float64{0.2, 1.0, 0.7, 0.4}, defaultBenchmarkSR, windowSize, 0.8)
+		cases, err := benchmark.HarmonicDataset(25, 100.0, 600.0, defaultHarmonicWeights, defaultBenchmarkSR, windowSize, 0.8)
 		if err != nil {
 			writeAPIError(w, http.StatusUnprocessableEntity, fmt.Sprintf("Error generando dataset armónico: %v", err))
 			return
