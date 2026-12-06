@@ -74,12 +74,12 @@ func TestHandleDefaultsReturnsSingleSourceOfTruth(t *testing.T) {
 func TestHandleStaticServesEmbeddedStylesAndScript(t *testing.T) {
 	handler := http.FileServer(http.FS(staticFiles))
 	tests := []struct {
-		path        string
-		contentType string
-		expected    string
+		path         string
+		contentTypes []string
+		expected     string
 	}{
-		{path: "/static/style.css", contentType: "text/css", expected: ".transport"},
-		{path: "/static/app.js", contentType: "text/javascript", expected: "drawPianoRoll"},
+		{path: "/static/style.css", contentTypes: []string{"text/css"}, expected: ".transport"},
+		{path: "/static/app.js", contentTypes: []string{"text/javascript", "application/javascript"}, expected: "drawPianoRoll"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {
@@ -91,8 +91,16 @@ func TestHandleStaticServesEmbeddedStylesAndScript(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("status = %d, want %d", response.Code, http.StatusOK)
 			}
-			if contentType := response.Header().Get("Content-Type"); !strings.HasPrefix(contentType, tt.contentType) {
-				t.Fatalf("content type = %q, want prefix %q", contentType, tt.contentType)
+			contentType := response.Header().Get("Content-Type")
+			matched := false
+			for _, prefix := range tt.contentTypes {
+				if strings.HasPrefix(contentType, prefix) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				t.Fatalf("content type = %q, want one of prefixes %v", contentType, tt.contentTypes)
 			}
 			if !strings.Contains(response.Body.String(), tt.expected) {
 				t.Errorf("asset is missing %q", tt.expected)
