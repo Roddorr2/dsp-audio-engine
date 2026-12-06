@@ -107,7 +107,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		Events:        events,
 	}
 
-	var output io.Writer = stdout
+	output := stdout
 	var outputFile *os.File
 	if *outputPath != "" {
 		outputFile, err = os.Create(*outputPath)
