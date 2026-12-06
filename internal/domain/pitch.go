@@ -4,9 +4,12 @@ package domain
 type PitchStatus string
 
 const (
-	StatusSilence  PitchStatus = "silence"
+	// StatusSilence indicates the frame energy fell at or below the silence threshold.
+	StatusSilence PitchStatus = "silence"
+	// StatusUnvoiced indicates non-periodic or low-confidence signal content.
 	StatusUnvoiced PitchStatus = "unvoiced"
-	StatusValid    PitchStatus = "valid"
+	// StatusValid indicates a periodic pitch detection meeting confidence criteria.
+	StatusValid PitchStatus = "valid"
 )
 
 // PitchEstimate contains the pitch detector result for one audio frame.

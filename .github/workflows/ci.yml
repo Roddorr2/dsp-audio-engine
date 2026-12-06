@@ -1,0 +1,143 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint & Format (RNF-08)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+      - name: Check gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: Run go vet
+        run: go vet ./...
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: v2.1
+
+  test-and-coverage:
+    name: Race, Coverage >= 85% & CGO=0 (RNF-07)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+      - name: Run race detector
+        run: go test -race -count=1 ./...
+      - name: Run CGO_ENABLED=0 tests
+        env:
+          CGO_ENABLED: "0"
+        run: go test -count=1 ./...
+      - name: Enforce >= 85% coverage on core packages
+        run: |
+          go test -coverprofile=coverage.out ./... | tee cover.txt
+          for pkg in internal/domain internal/dsp internal/decoder internal/service internal/generator internal/benchmark; do
+            awk -v pkg="$pkg" '
+              $2 ~ ("/" pkg "$") {
+                for (i = 1; i <= NF; i++) {
+                  if ($i == "coverage:") {
+                    gsub(/%/, "", $(i+1))
+                    cov = $(i+1) + 0
+                    found = 1
+                  }
+                }
+              }
+              END {
+                if (!found || cov < 85.0) {
+                  printf "FAIL: %s coverage %.1f%% < 85.0%%\n", pkg, cov
+                  exit 1
+                }
+                printf "OK: %s coverage %.1f%%\n", pkg, cov
+              }
+            ' cover.txt
+          done
+
+  cross-platform:
+    name: Cross-Platform Build & Test (RNF-04)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+      - name: Native CGO_ENABLED=0 tests
+        env:
+          CGO_ENABLED: "0"
+        run: go test -count=1 ./...
+      - name: Cross-compile static binaries (linux/macOS/Windows)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          for target in linux/amd64 linux/arm64 darwin/arm64 windows/amd64; do
+            GOOS=${target%/*} GOARCH=${target#*/} CGO_ENABLED=0 go build -o /dev/null ./cmd/dsp-engine
+            GOOS=${target%/*} GOARCH=${target#*/} CGO_ENABLED=0 go build -o /dev/null ./cmd/dsp-web
+            echo "Built static binaries for $target"
+          done
+
+  benchmark:
+    name: Performance & Memory Benchmarks (RNF-01, RNF-02)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+      - name: Run single-threaded throughput and allocation benchmarks
+        run: |
+          go test -run=^$ -bench=. -benchmem -benchtime=500ms ./internal/benchmark | tee bench.txt
+          awk '
+            /BenchmarkAnalyzeStream60s/ {
+              for (i = 1; i <= NF; i++) {
+                if ($i == "x-realtime") {
+                  rt = $(i-1) + 0
+                  found = 1
+                }
+              }
+            }
+            END {
+              if (!found || rt < 5.0) {
+                printf "FAIL: throughput %.1fx < 5.0x realtime\n", rt
+                exit 1
+              }
+              printf "OK: 60s single-thread speed %.1fx realtime\n", rt
+            }
+          ' bench.txt
+
+  fuzz:
+    name: WAV Decoder Fuzzing (RNF-06 / WAV-10)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+      - name: Fuzz DecodeWAV
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            go test -fuzz=FuzzDecodeWAV -fuzztime=60s ./internal/decoder
+          else
+            go test -fuzz=FuzzDecodeWAV -fuzztime=15s ./internal/decoder
+          fi

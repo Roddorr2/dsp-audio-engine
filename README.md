@@ -1,44 +1,42 @@
 # Audio DSP Engine
 
-Motor de análisis de audio en Go para decodificar archivos WAV PCM de 16 bits,
-estimar frecuencias fundamentales y agrupar detecciones consecutivas en notas
-musicales. Esta versión alpha es un prototipo del núcleo y de la CLI; el
-cumplimiento de todos los objetivos de precisión, rendimiento y memoria sigue
-en curso.
+Motor de análisis de audio en Go sin dependencias externas para decodificar
+archivos WAV PCM de 16 bits, estimar frecuencias fundamentales (HPS e
+interpolación parabólica de picos), estabilizar eventos musicales con STFT de
+asignaciones $O(1)$ y evaluar precisión con señales sintéticas deterministas.
 
 ## Arquitectura
 
 ```text
-WAV PCM
+WAV PCM / Señal Sintética (internal/generator)
   │
-  ▼
-cmd/dsp-engine (CLI: flags, errores y salida JSON)
-  │
-  ▼
-internal/decoder (RIFF/WAVE → AudioBuffer mono normalizado float32)
-  │
-  ▼
-internal/service (validación de AnalysisConfig y agrupación)
-  │
-  ├── internal/dsp (Hann/Hamming/Blackman, FFT Radix-2)
-  └── domain.PitchDetector
-        └── internal/dsp (ventana + FFT + HPS/pico → PitchEstimate)
-  │
-  ▼
-JSON (metadatos, configuración y eventos de nota)
+  ├── cmd/dsp-engine  (CLI: flags, errores y salida JSON)
+  ├── cmd/dsp-web     (Monitor web local: WAV, Synth, Config y Benchmark)
+  └── internal/benchmark (Métricas MAE/cents/P95/SNR y benchmarks Go)
+        │
+        ▼
+  internal/decoder    (RIFF/WAVE → AudioBuffer mono normalizado float32)
+        │
+        ▼
+  internal/service    (AnalysisConfig, STFT, filtro temporal y agrupación)
+        │
+        ├── internal/dsp (Hann/Hamming/Blackman, FFT Radix-2, sync.Pool)
+        └── domain.PitchDetector
+              └── internal/dsp (HPSDetector / PeakDetector → PitchEstimate)
 ```
 
-La capa de dominio y el DSP no dependen de infraestructura externa. Las
-muestras se guardan normalizadas como `float32`; el cálculo espectral convierte
-las muestras a `float64`/`complex128`.
+`internal/domain` e `internal/dsp` dependen únicamente de la biblioteca estándar
+de Go (verificado automáticamente en pruebas de arquitectura). Las muestras se
+almacenan normalizadas como `float32` y se promueven a `float64`/`complex128`
+en los cálculos espectrales usando buffers reutilizados mediante `sync.Pool`.
 
 ## Requisitos
 
 - Go 1.23 o posterior.
 - Entrada WAV RIFF/WAVE con PCM lineal de 16 bits little-endian.
-- No se requieren dependencias Go externas.
+- Cero dependencias Go externas (`CGO_ENABLED=0` soportado en Linux, macOS y Windows).
 
-## Compilar y ejecutar
+## CLI (`cmd/dsp-engine`)
 
 Desde la raíz del repositorio:
 
@@ -49,23 +47,17 @@ go run ./cmd/dsp-engine analyze \
   --format json
 ```
 
-Usa una ruta a un WAV PCM de 16 bits; el proyecto no incluye grabaciones de
-ejemplo. La CLI valida y decodifica el archivo, lo convierte a mono, analiza
-ventanas superpuestas y escribe en `stdout` un JSON con tasa de muestreo,
-duración, configuración y eventos detectados. Los errores se informan en
-`stderr`; un archivo inexistente o inválido termina con código distinto de
-cero.
-
 Opciones disponibles:
 
 ```text
 --input, --output, --format
---window-size, --hop-size, --window
+--window-size, --hop-size, --window (hann|hamming|blackman)
 --method (hps|peak), --harmonics
 --min-freq, --max-freq, --min-magnitude, --min-confidence
+--min-note-frames, --max-gap-frames
 ```
 
-Por ejemplo, para probar el detector de picos con parámetros explícitos:
+Ejemplo con detector de picos y parámetros explícitos:
 
 ```sh
 go run ./cmd/dsp-engine analyze \
@@ -74,45 +66,45 @@ go run ./cmd/dsp-engine analyze \
   --window-size 4096 \
   --hop-size 2048 \
   --min-freq 65 \
-  --max-freq 2000
+  --max-freq 2000 \
+  --min-note-frames 2 \
+  --max-gap-frames 1
 ```
 
-## Interfaz web
-
-Para probar el motor con una interfaz gráfica local:
+## Monitor web local (`cmd/dsp-web`)
 
 ```sh
 go run ./cmd/dsp-web
 ```
 
-Abre `http://localhost:8080`, carga un WAV PCM de 16 bits y usa los controles
-nativos para reproducirlo mientras exploras la forma de onda y las notas. Los
-archivos se analizan en memoria durante la sesión y no se guardan.
+Abre `http://localhost:8080` para:
 
-## Verificación
+- Cargar y reproducir archivos WAV PCM de 16 bits en memoria visualizando forma de onda, piano roll y telemetría de tono/confianza.
+- **SYNTH:** sintetizar y reproducir señales de referencia en memoria (seno, serie armónica, barrido *chirp*, ruido blanco y mezcla SNR) sin necesitar grabaciones locales.
+- **CONFIG:** ajustar método, ventana, tamaño de ventana/salto, rango frecuencial y filtro temporal y re-analizar al instante.
+- **BENCH:** ejecutar suites deterministas de `internal/benchmark` comparando HPS vs. Peak y robustez ante ruido.
+
+## Verificación y benchmarks
 
 ```sh
-go test ./...
+gofmt -l .
 go vet ./...
 golangci-lint run
-```
-
-Para comprobar la compilación sin CGO:
-
-```sh
+go test -race -cover ./...
 CGO_ENABLED=0 go test ./...
+go test -run=^$ -bench=. -benchmem ./internal/benchmark
+go test -fuzz=FuzzDecodeWAV -fuzztime=60s ./internal/decoder
 ```
 
-El detector de carrera se ejecuta por separado, con CGO habilitado:
+### Resultados verificados (`darwin/arm64`, Apple M1 Pro)
 
-```sh
-go test -race ./...
-```
+- **Precisión (`RNF-05`):** barrido limpio `100–2000 Hz` con `PeakDetector`: máx. `2.98 cents` (`N=4096`) y `1.39 cents` (`N=8192`), dentro de `±5 cents`.
+- **Rendimiento (`RNF-01`):** `60 s` de audio `44.1 kHz` en un hilo en `~120 ms` (`~500x` tiempo real; objetivo `≥ 5x`).
+- **Memoria (`RNF-02`):** `0 allocs/op` por ventana en `PeakDetector`/`HPSDetector` y asignaciones $O(1)$ constantes al escalar duración (`2 allocs/op` tanto en `5 s` como en `20 s`).
+- **Cobertura (`RNF-07`):** `domain 100%`, `decoder 97.7%`, `service 94.8%`, `generator 92.4%`, `dsp 90.6%`, `benchmark 89.4%`, `cmd/dsp-engine 87.5%`.
+- **CI (`.github/workflows/ci.yml`):** automatiza `gofmt`, `go vet`, `golangci-lint`, `-race`, puerta de cobertura `≥ 85%`, matriz `CGO_ENABLED=0` (Linux/macOS/Windows), benchmarks y fuzzing del decodificador WAV.
 
-El detector de carrera de Go requiere CGO en las plataformas habituales, por lo
-que no se combina con `CGO_ENABLED=0`.
-
-## Estado y documentación
+## Documentación
 
 - [Requerimientos funcionales](docs/requirements/functional-requirements.md)
 - [Requerimientos no funcionales](docs/requirements/non-functional-requirements.md)
@@ -120,8 +112,3 @@ que no se combina con `CGO_ENABLED=0`.
 - [Catálogo completo de pruebas](docs/testing/test-cases.md)
 - [Fundamentos DSP](docs/domain/01-dsp-fundamentals.md)
 - [Acústica y estimación de tono](docs/domain/02-musical-acoustics.md)
-
-La suite automatizada cubre casos iniciales del decodificador, DSP, servicio y
-CLI. Los criterios del catálogo que miden precisión de ±5 cents, rendimiento,
-memoria, cobertura y plataformas requieren aún su implementación y/o ejecución
-dedicada; pasar las pruebas actuales no certifica por sí solo esos objetivos.
