@@ -138,7 +138,9 @@ func (s *server) handleAnalyze(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "Selecciona un archivo WAV para continuar.")
 		return
 	}
-	defer file.Close()
+	defer func() {
+		_ = file.Close()
+	}()
 
 	if !strings.EqualFold(filepath.Ext(header.Filename), ".wav") {
 		writeAPIError(w, http.StatusUnsupportedMediaType, "El formato no es compatible. Elige un archivo .wav.")

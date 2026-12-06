@@ -1,3 +1,5 @@
+// Package decoder parses uncompressed 16-bit PCM RIFF/WAVE streams into
+// normalized mono float32 AudioBuffers without external dependencies (RF-01–RF-03).
 package decoder
 
 import (
@@ -10,11 +12,16 @@ import (
 )
 
 var (
-	ErrInvalidHeader  = errors.New("invalid RIFF/WAVE header")
+	// ErrInvalidHeader indicates missing or mismatched RIFF/WAVE container identifiers.
+	ErrInvalidHeader = errors.New("invalid RIFF/WAVE header")
+	// ErrUnsupportedWAV indicates non-PCM encoding or a bit depth other than 16 bits.
 	ErrUnsupportedWAV = errors.New("unsupported WAV format")
-	ErrMalformedWAV   = errors.New("malformed WAV file")
-	ErrTruncatedWAV   = errors.New("truncated WAV file")
-	ErrMissingData    = errors.New("WAV data chunk is missing")
+	// ErrMalformedWAV indicates structurally inconsistent RIFF/fmt/data chunks.
+	ErrMalformedWAV = errors.New("malformed WAV file")
+	// ErrTruncatedWAV indicates an unexpected EOF while reading headers or audio payload.
+	ErrTruncatedWAV = errors.New("truncated WAV file")
+	// ErrMissingData indicates a valid fmt chunk with no accompanying audio data chunk.
+	ErrMissingData = errors.New("WAV data chunk is missing")
 )
 
 const decodeChunkSize = 32 * 1024

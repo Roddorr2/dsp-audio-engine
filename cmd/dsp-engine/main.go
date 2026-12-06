@@ -27,7 +27,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] != "analyze" {
-		fmt.Fprintln(stderr, "usage: dsp-engine analyze --input <file.wav> [options]")
+		_, _ = fmt.Fprintln(stderr, "usage: dsp-engine analyze --input <file.wav> [options]")
 		return 2
 	}
 
@@ -52,11 +52,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *inputPath == "" {
-		fmt.Fprintln(stderr, "an input WAV file is required (--input)")
+		_, _ = fmt.Fprintln(stderr, "an input WAV file is required (--input)")
 		return 2
 	}
 	if strings.ToLower(*format) != "json" {
-		fmt.Fprintf(stderr, "unsupported output format %q (only json is supported)\n", *format)
+		_, _ = fmt.Fprintf(stderr, "unsupported output format %q (only json is supported)\n", *format)
 		return 2
 	}
 
@@ -72,29 +72,29 @@ func run(args []string, stdout, stderr io.Writer) int {
 	config.MinNoteFrames = *minNoteFrames
 	config.MaxGapFrames = *maxGapFrames
 	if err := config.Validate(); err != nil {
-		fmt.Fprintf(stderr, "invalid analysis configuration: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "invalid analysis configuration: %v\n", err)
 		return 2
 	}
 
 	input, err := os.Open(*inputPath)
 	if err != nil {
-		fmt.Fprintf(stderr, "open input: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "open input: %v\n", err)
 		return 1
 	}
 	buffer, decodeErr := decoder.DecodeWAV(input)
 	closeErr := input.Close()
 	if decodeErr != nil {
-		fmt.Fprintf(stderr, "decode input: %v\n", decodeErr)
+		_, _ = fmt.Fprintf(stderr, "decode input: %v\n", decodeErr)
 		return 1
 	}
 	if closeErr != nil {
-		fmt.Fprintf(stderr, "close input: %v\n", closeErr)
+		_, _ = fmt.Fprintf(stderr, "close input: %v\n", closeErr)
 		return 1
 	}
 
 	events, err := service.NewAudioService().AnalyzeStream(buffer, config)
 	if err != nil {
-		fmt.Fprintf(stderr, "analyze input: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "analyze input: %v\n", err)
 		return 1
 	}
 	if events == nil {
@@ -112,7 +112,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if *outputPath != "" {
 		outputFile, err = os.Create(*outputPath)
 		if err != nil {
-			fmt.Fprintf(stderr, "create output: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "create output: %v\n", err)
 			return 1
 		}
 		output = outputFile
@@ -122,11 +122,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		closeErr = outputFile.Close()
 	}
 	if encodeErr != nil {
-		fmt.Fprintf(stderr, "write JSON output: %v\n", encodeErr)
+		_, _ = fmt.Fprintf(stderr, "write JSON output: %v\n", encodeErr)
 		return 1
 	}
 	if closeErr != nil {
-		fmt.Fprintf(stderr, "close output: %v\n", closeErr)
+		_, _ = fmt.Fprintf(stderr, "close output: %v\n", closeErr)
 		return 1
 	}
 	return 0
