@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   lint:
-    name: Lint & Format (RNF-08)
+    name: Lint & Format
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,7 +34,7 @@ jobs:
           version: v2.1
 
   test-and-coverage:
-    name: Race, Coverage >= 85% & CGO=0 (RNF-07)
+    name: Race, Coverage & CGO=0
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -72,7 +72,7 @@ jobs:
           done
 
   cross-platform:
-    name: Cross-Platform Build & Test (RNF-04)
+    name: Cross-Platform Build & Test
     strategy:
       fail-fast: false
       matrix:
@@ -98,7 +98,7 @@ jobs:
           done
 
   benchmark:
-    name: Performance & Memory Benchmarks (RNF-01, RNF-02)
+    name: Performance & Memory Benchmarks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -127,7 +127,7 @@ jobs:
           ' bench.txt
 
   fuzz:
-    name: WAV Decoder Fuzzing (RNF-06 / WAV-10)
+    name: WAV Decoder Fuzzing
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

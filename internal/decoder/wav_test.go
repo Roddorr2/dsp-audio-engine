@@ -259,7 +259,7 @@ func wavFileWithEncoding(channels uint16, sampleRate uint32, encoding, bitsPerSa
 		dataSize = declaredDataSize[0]
 	}
 	data.WriteString("RIFF")
-	_ = binary.Write(&data, binary.LittleEndian, uint32(36+dataSize))
+	_ = binary.Write(&data, binary.LittleEndian, 36+dataSize)
 	data.WriteString("WAVEfmt ")
 	_ = binary.Write(&data, binary.LittleEndian, uint32(16))
 	_ = binary.Write(&data, binary.LittleEndian, encoding)
